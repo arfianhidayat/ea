@@ -1,6 +1,6 @@
 //+------------------------------------------------------------------+
 //|                                  Auto_Martingale_Grid_BB_Mod.mq5 |
-//|              Versi 4.3 (Sideways + BB Zone + Spread/News Filter) |
+//|  Versi 4.5 (Sideways + BB Zone + News + Trend Detector + Weekend) |
 //+------------------------------------------------------------------+
 //| ALUR PROGRAM (dijalankan setiap tick):                           |
 //|                                                                  |
@@ -37,20 +37,28 @@
 //|      - dalam sesi trading (Asia/Eropa/US, jam WIB); jika         |
 //|        InpUseSessionFilter = false, syarat ini selalu terpenuhi  |
 //|        (EA entry 24 jam)                                         |
-//|      - market sideways (3 filter di langkah 2 lolos semua)       |
+//|      - market sideways (3 filter di langkah 2 lolos semua),      |
+//|        hanya jika InpUseSidewaysFilter = true (default false:    |
+//|        digantikan zona Trend Detector, lihat JENDELA PASCA-TREN) |
 //|      - spread (ask - bid) <= InpMaxSpread (0 = tidak dicek)      |
 //|      - tidak dalam jendela berita (lihat FILTER NEWS di bawah)   |
 //|      - bid di dalam zona entry BB (lihat di bawah)               |
 //|      - guard intra-candle OK (lihat di bawah)                    |
+//|      - dalam jendela pasca-tren (lihat di bawah)                 |
+//|      - bukan Jumat malam / akhir pekan (lihat di bawah)          |
+//|      - jika InpTrendFollowOnly: tren terakhir = TURUN            |
 //|      - tidak sedang menutup basket Sell (lihat langkah 5)        |
 //|    Buka Buy dgn InpInitialLot jika SEMUA terpenuhi:              |
 //|      - belum ada posisi Buy                                      |
 //|      - dalam sesi trading                                        |
-//|      - market sideways (3 filter di langkah 2 lolos semua)       |
+//|      - market sideways (jika InpUseSidewaysFilter = true)        |
 //|      - spread <= InpMaxSpread                                    |
 //|      - tidak dalam jendela berita                                |
 //|      - ask di dalam zona entry BB (lihat di bawah)               |
 //|      - guard intra-candle OK (lihat di bawah)                    |
+//|      - dalam jendela pasca-tren (lihat di bawah)                 |
+//|      - bukan Jumat malam / akhir pekan (lihat di bawah)          |
+//|      - jika InpTrendFollowOnly: tren terakhir = NAIK             |
 //|      - tidak sedang menutup basket Buy (lihat langkah 5)         |
 //|    Buy dan Sell BISA terbuka bersamaan (hedging dua arah).       |
 //|                                                                  |
@@ -85,6 +93,32 @@
 //|    lebar BB cache, entry awal ditahan sampai candle selesai      |
 //|    dan filter menilai ulang. Averaging tidak terpengaruh.        |
 //|                                                                  |
+//|    JENDELA PASCA-TREN (InpUsePostTrendWindow), via indikator     |
+//|    "Trend Detector" (ditanam sebagai resource di .ex5 EA, dibaca |
+//|    via iCustom di timeframe InpFilterTimeFrame):                 |
+//|    Entry awal HANYA boleh selama InpPostTrendWindowMin menit     |
+//|    sejak Trend Detector menyatakan tren berhenti (zona entry =   |
+//|    blok gelap di chart indikator). Tren dideteksi 3 pemicu       |
+//|    (berarah / impuls / pelan), berhenti berdasarkan struktur     |
+//|    harga; pantulan & pullback < InpTD_ReversalPct bukan tren.    |
+//|    Jika tren baru muncul, zona langsung ditutup. Sideways        |
+//|    panjang tanpa tren = TIDAK ADA entry (disengaja).             |
+//|    Parameter InpTD_* dikirim ke indikator: samakan dengan input  |
+//|    indikator di chart agar yang terlihat = yang dipakai EA.      |
+//|    Indikator tidak siap / tidak ditemukan -> entry ditahan.      |
+//|    InpTrendFollowOnly (default false): di zona hanya buka posisi |
+//|    SEARAH tren yang baru berhenti (setelah turun hanya Sell,     |
+//|    setelah naik hanya Buy) -> tidak hedging dua arah.            |
+//|    Averaging tidak terpengaruh.                                  |
+//|                                                                  |
+//|    FILTER AKHIR PEKAN (InpUseWeekendFilter):                     |
+//|    Tidak ada entry awal dari Jumat InpFridayStopWIB s.d. market  |
+//|    tutup (Sabtu pagi WIB), untuk menghindari gap pembukaan Senin.|
+//|    Jam awal pembukaan Senin ditahan blackout harian 03:00-09:00. |
+//|    Basket yang sudah terbuka TIDAK ditutup (averaging & TP tetap |
+//|    jalan) -> basket tetap terpapar gap Senin.                    |
+//|    Averaging tidak terpengaruh.                                  |
+//|                                                                  |
 //| 4. AVERAGING / MARTINGALE (per arah, tiap tick, tanpa filter     |
 //|    sideways dan tanpa filter sesi)                               |
 //|    Sell baru dibuka jika SEMUA terpenuhi:                        |
@@ -112,7 +146,9 @@
 //| 6. DASHBOARD                                                     |
 //|    Comment() di chart: status sesi, bid/ask/spread + status,     |
 //|    status news (berita aktif / berikutnya / blackout), nilai &   |
-//|    status 3 filter sideways, status guard intra-candle, batas    |
+//|    status 3 filter sideways, status guard intra-candle, status   |
+//|    Trend Detector & zona entry (sisa menit, arah), akhir pekan,  |
+//|    batas                                                         |
 //|    zona entry BB & posisi harga di dalamnya, dan untuk tiap      |
 //|    arah: jumlah posisi (+ tanda MENUTUP SEMUA saat penutupan     |
 //|    basket berlangsung), total lot, floating, harga averaging     |
@@ -133,7 +169,12 @@
 //+------------------------------------------------------------------+
 #property copyright "Strategi Trading"
 #property link      "https://www.mql5.com"
-#property version   "4.30"
+#property version   "4.51"
+// Indikator Trend Detector DITANAM ke dalam .ex5 EA ini saat compile (resource),
+// jadi di VPS / Strategy Tester cukup file .ex5 EA saja.
+// Syarat compile: MQL5\Indicators\Trend Detector.ex5 harus sudah ada (compile indikator dulu).
+#resource "\\Indicators\\Trend Detector.ex5"
+#define TD_RESOURCE "::Indicators\\Trend Detector.ex5"
 
 #include <Trade\Trade.mqh>
 
@@ -148,6 +189,7 @@ input double   InpLotMultiplier      = 1.2;
 input ulong    InpMagicNumber        = 88888;
 
 input group "=== FILTER SIDEWAYS (dihitung per candle baru) ==="
+input bool     InpUseSidewaysFilter  = false;      // Wajibkan 3 filter sideways untuk entry (false: diganti zona Trend Detector; BB tetap dipakai untuk zona harga & guard)
 input ENUM_TIMEFRAMES InpFilterTimeFrame = PERIOD_M15; // Timeframe BB & Efficiency Ratio
 input int      InpBBPeriod           = 10;         // Periode BB
 input double   InpBBDeviation        = 2.0;        // Deviasi BB
@@ -162,6 +204,31 @@ input double   InpADXRiseFloor       = 15.0;       // Rem: tolak jika ADX naik 3
 input group "=== GUARD INTRA-CANDLE (dicek tiap tick) ==="
 input bool     InpUseIntraGuard      = true;       // Tahan entry jika candle filter yang sedang berjalan bergerak besar
 input double   InpMaxIntraRangePct   = 60.0;       // Maks range candle berjalan (% dari lebar BB cache)
+
+input group "=== JENDELA ENTRY PASCA-TREN (indikator Trend Detector) ==="
+input bool     InpUsePostTrendWindow = true;       // Entry awal hanya dalam zona entry Trend Detector
+input int      InpPostTrendWindowMin = 120;        // Lama zona entry (menit) sejak tren berhenti
+input bool     InpTrendFollowOnly    = false;      // Di zona hanya buka posisi searah tren yang baru berhenti
+input bool     InpShowDetectorOnChart = true;      // Tampilkan Trend Detector (zona, warna tren, panel) di chart
+
+input group "=== PARAMETER TREND DETECTOR (samakan dengan indikator di chart) ==="
+input int      InpTD_ERPeriod        = 20;         // ER periode (candle)
+input int      InpTD_DIPeriod        = 20;         // DI periode (candle)
+input double   InpTD_EREnter         = 0.50;       // A: ER minimal
+input double   InpTD_DIEnter         = 20.0;       // A: |+DI - -DI| minimal
+input double   InpTD_MinMove         = 8.0;        // A: gerak minimal dari titik asal
+input double   InpTD_ImpulseMove     = 25.0;       // B: impuls minimal (0 = nonaktif)
+input int      InpTD_ImpulseMin      = 15;         // B: jendela impuls (menit)
+input double   InpTD_SlowMove        = 30.0;       // C: perpindahan minimal (0 = nonaktif)
+input int      InpTD_SlowMin         = 240;        // C: jendela perpindahan (menit)
+input double   InpTD_ReversalPct     = 50.0;       // Pullback / pantulan < X% bukan tren baru
+input int      InpTD_ReboundGuardMin = 480;        // Lama aturan pantulan setelah tren berhenti (menit)
+input int      InpTD_ExitNoNewMin    = 120;        // Tren berhenti: tanpa high/low baru X menit
+input double   InpTD_ExitRangePct    = 40.0;       // DAN range <= X% gerak tren
+
+input group "=== FILTER AKHIR PEKAN ==="
+input bool     InpUseWeekendFilter   = true;       // Tanpa entry awal Jumat malam s.d. market tutup
+input string   InpFridayStopWIB      = "18:00";    // Mulai jam berapa (WIB) hari Jumat entry dihentikan
 
 input group "=== ZONA ENTRY BOLLINGER BANDS ==="
 input double   InpBBZonePct          = 10.0;       // Jarak minimal dari tepi BB (% lebar band), 0 = nonaktif
@@ -186,7 +253,7 @@ input group "=== FILTER NEWS (Kalender Ekonomi MT5) ==="
 input bool     InpUseNewsFilter      = true;     // Aktifkan filter berita
 input string   InpNewsCurrencies     = "USD";    // Mata uang yang dipantau, pisahkan koma (mis. "USD,EUR")
 input bool     InpNewsHighOnly       = true;     // true: hanya dampak tinggi | false: tinggi + sedang
-input int      InpNewsMinutesBefore  = 30;       // Tahan entry X menit sebelum berita
+input int      InpNewsMinutesBefore  = 180;      // Tahan entry X menit sebelum berita
 input int      InpNewsMinutesAfter   = 60;       // Tahan entry X menit sesudah berita
 input string   InpBlackout1          = "18:15-22:15"; // Jendela larangan manual WIB (cadangan, aktif juga di tester)
 input string   InpBlackout2          = "03:00-09:00"; // Jendela larangan manual WIB
@@ -216,6 +283,22 @@ double   filter_di_plus = 0.0, filter_di_minus = 0.0, filter_di_spread = 0.0;
 bool     filter_adx_rising = false, filter_adx_falling = false;
 bool     filter_bb_ok = false, filter_er_ok = false, filter_adx_ok = false;
 
+// Snapshot hasil filter sideways untuk satu titik waktu evaluasi
+struct FilterSnap
+  {
+   double bb_upper, bb_middle, bb_lower, bb_width_pct;
+   double er_net, er_total, er;
+   double adx, di_plus, di_minus, di_spread;
+   bool   adx_rising, adx_falling;
+   bool   bb_ok, er_ok, adx_ok, sideways;
+  };
+
+// Trend Detector (iCustom). Buffer: 12 = status, 13 = akhir zona entry, 14 = arah tren terakhir
+int td_handle = INVALID_HANDLE;
+int td_vis_handle = INVALID_HANDLE;    // instance tampilan di chart
+bool td_vis_added = false;
+int friday_stop_min = 0;               // InpFridayStopWIB dalam menit
+
 // Status penutupan basket: TP sudah tersentuh tapi belum semua posisi tertutup.
 // Selama flag aktif, EA terus mencoba menutup tiap tick (apa pun harganya)
 // sampai arah tersebut kosong, dan entry/averaging arah itu ditahan.
@@ -231,6 +314,13 @@ int OnInit()
    EropaStartMin = TimeToMinutes(InpEropaStart); EropaEndMin = TimeToMinutes(InpEropaEnd);
    USStartMin = TimeToMinutes(InpUSStart); USEndMin = TimeToMinutes(InpUSEnd);
 
+   if(InpUsePostTrendWindow && InpPostTrendWindowMin <= 0)
+     { Print("InpPostTrendWindowMin harus > 0"); return(INIT_PARAMETERS_INCORRECT); }
+   if(!InpUseSidewaysFilter && !InpUsePostTrendWindow)
+      Print("PERINGATAN: filter sideways DAN zona Trend Detector sama-sama nonaktif -> entry awal tanpa filter kondisi market");
+
+   friday_stop_min = TimeToMinutes(InpFridayStopWIB);
+
    ParseBlackout(InpBlackout1, 0);
    ParseBlackout(InpBlackout2, 1);
    ParseBlackout(InpBlackout3, 2);
@@ -242,7 +332,86 @@ int OnInit()
    adx_handle = iADX(_Symbol, InpADXTimeFrame, InpADXPeriod);
    if(adx_handle == INVALID_HANDLE) { Print("Gagal memuat indikator ADX"); return(INIT_FAILED); }
 
+   if(InpUsePostTrendWindow || InpTrendFollowOnly)
+     {
+      // Instance untuk logika EA: di timeframe filter, tanpa gambar (hanya buffer dibaca)
+      td_handle = CreateDetector(InpFilterTimeFrame, false);
+      if(td_handle == INVALID_HANDLE)
+        {
+         Print("Gagal memuat Trend Detector dari resource EA (", GetLastError(), ")");
+         return(INIT_FAILED);
+        }
+
+      // Instance untuk TAMPILAN di chart (zona entry, warna tren, panel), parameter sama.
+      // Hanya jika timeframe chart = timeframe filter (agar yang terlihat = yang dipakai EA)
+      // dan belum ada Trend Detector yang dipasang manual di chart ini.
+      if(InpShowDetectorOnChart)
+        {
+         if(_Period != InpFilterTimeFrame)
+            Print("Trend Detector tidak ditampilkan: timeframe chart (", EnumToString(_Period),
+                  ") berbeda dengan InpFilterTimeFrame (", EnumToString(InpFilterTimeFrame), ")");
+         else if(ChartHasDetector())
+            Print("Trend Detector sudah terpasang manual di chart ini: pastikan inputnya sama dengan InpTD_*");
+         else
+           {
+            td_vis_handle = CreateDetector(PERIOD_CURRENT, true);
+            if(td_vis_handle != INVALID_HANDLE && ChartIndicatorAdd(0, 0, td_vis_handle))
+               td_vis_added = true;
+            else
+               Print("Gagal menampilkan Trend Detector di chart (", GetLastError(), ")");
+           }
+        }
+     }
+
    return(INIT_SUCCEEDED);
+  }
+
+// --- FUNGSI DEINISIALISASI ---
+void OnDeinit(const int reason)
+  {
+   if(td_vis_added) ChartIndicatorDelete(0, 0, "Trend Detector");
+   if(td_vis_handle != INVALID_HANDLE) IndicatorRelease(td_vis_handle);
+   if(td_handle != INVALID_HANDLE) IndicatorRelease(td_handle);
+   td_vis_added = false; td_vis_handle = INVALID_HANDLE; td_handle = INVALID_HANDLE;
+  }
+
+// --- BUAT INSTANCE TREND DETECTOR (dari resource yang ditanam di EA) ---
+// Parameter dikirim sesuai URUTAN input indikator.
+// PENTING: setiap baris "input group" di indikator DIHITUNG sebagai parameter
+// oleh iCustom -> diisi string kosong "" di posisinya. Tanpa ini semua nilai
+// bergeser dan indikator menolak start ("Input tidak valid").
+// visual = false: zona & panel tidak digambar, auto-refresh mati (untuk logika EA).
+// visual = true : zona, panel & auto-refresh aktif (untuk ditampilkan di chart).
+int CreateDetector(ENUM_TIMEFRAMES tf, bool visual)
+  {
+   return iCustom(_Symbol, tf, TD_RESOURCE,
+                  "",                                                // group ARAH
+                  InpTD_ERPeriod, InpTD_DIPeriod,
+                  "",                                                // group A. TREN BERARAH
+                  InpTD_EREnter, InpTD_DIEnter, InpTD_MinMove,
+                  "",                                                // group B. IMPULS
+                  InpTD_ImpulseMove, InpTD_ImpulseMin,
+                  "",                                                // group C. TREN PELAN
+                  InpTD_SlowMove, InpTD_SlowMin,
+                  "",                                                // group REVERSAL
+                  InpTD_ReversalPct, InpTD_ReboundGuardMin,
+                  "",                                                // group TREN BERHENTI
+                  InpTD_ExitNoNewMin, InpTD_ExitRangePct,
+                  "",                                                // group ZONA ENTRY
+                  visual, InpPostTrendWindowMin, (color)C'40,60,70',
+                  "",                                                // group TAMPILAN
+                  (color)clrDodgerBlue, (color)clrOrange, (color)clrYellow, false,
+                  visual, (color)clrWhite,
+                  visual);
+  }
+
+// --- CEK APAKAH TREND DETECTOR SUDAH ADA DI CHART (dipasang manual) ---
+bool ChartHasDetector()
+  {
+   int total = ChartIndicatorsTotal(0, 0);
+   for(int k = 0; k < total; k++)
+      if(StringFind(ChartIndicatorName(0, 0, k), "Trend Detector") >= 0) return true;
+   return false;
   }
 
 // --- FUNGSI UTAMA (BERJALAN SETIAP TICK HARGA) ---
@@ -333,15 +502,48 @@ void OnTick()
    double intra_max   = bb_width * InpMaxIntraRangePct / 100.0;
    bool   intra_ok    = !InpUseIntraGuard || !zone_ready || (intra_range <= intra_max);
 
-   bool entry_allowed = is_trading_time && is_sideways && spread_ok && news_ok && intra_ok;
+   // Trend Detector: status tren, zona entry, arah tren terakhir (candle filter
+   // tertutup terakhir). Data tidak siap -> td_ok = false -> entry ditahan.
+   bool td_ok = false;
+   int  td_state = 0, td_last_dir = 0, window_left = 0;
+   if(td_handle != INVALID_HANDLE && BarsCalculated(td_handle) > 0)
+     {
+      double b_state[], b_zone[], b_dir[];
+      if(CopyBuffer(td_handle, 12, 1, 1, b_state) == 1 &&
+         CopyBuffer(td_handle, 13, 1, 1, b_zone)  == 1 &&
+         CopyBuffer(td_handle, 14, 1, 1, b_dir)   == 1)
+        {
+         td_ok       = true;
+         td_state    = (int)b_state[0];
+         td_last_dir = (int)b_dir[0];
+         if(td_state == 0 && b_zone[0] > 0)
+            window_left = (int)((datetime)(long)b_zone[0] - TimeCurrent());
+        }
+     }
 
-   if(sell_count == 0 && !closing_sell && entry_allowed && sell_zone_ok)
+   // Jendela pasca-tren: entry awal hanya di zona entry Trend Detector. Averaging tidak terpengaruh.
+   bool window_ok = !InpUsePostTrendWindow || (td_ok && td_state == 0 && window_left > 0);
+
+   // Opsi searah tren: setelah tren turun hanya Sell, setelah tren naik hanya Buy
+   bool sell_dir_ok = !InpTrendFollowOnly || (td_ok && td_last_dir == -1);
+   bool buy_dir_ok  = !InpTrendFollowOnly || (td_ok && td_last_dir == 1);
+
+   // Filter akhir pekan: tanpa entry awal Jumat malam s.d. market tutup
+   bool weekend_ok = !InpUseWeekendFilter || !IsWeekendBlock();
+
+   // Filter sideways lama (ER/BB/DI candle tertutup) bertentangan dengan zona entry:
+   // tepat setelah tren berhenti ER(20) masih tinggi -> default nonaktif, diganti zona.
+   bool sideways_ok = !InpUseSidewaysFilter || is_sideways;
+
+   bool entry_allowed = is_trading_time && sideways_ok && spread_ok && news_ok && intra_ok && window_ok && weekend_ok;
+
+   if(sell_count == 0 && !closing_sell && entry_allowed && sell_zone_ok && sell_dir_ok)
      {
       if(!trade.Sell(CalculateLot(InpInitialLot), _Symbol, bid, 0, 0, "First Auto Sell"))
          Print("Gagal First Auto Sell: ", trade.ResultRetcode(), " - ", trade.ResultRetcodeDescription());
      }
 
-   if(buy_count == 0 && !closing_buy && entry_allowed && buy_zone_ok)
+   if(buy_count == 0 && !closing_buy && entry_allowed && buy_zone_ok && buy_dir_ok)
      {
       if(!trade.Buy(CalculateLot(InpInitialLot), _Symbol, ask, 0, 0, "First Auto Buy"))
          Print("Gagal First Auto Buy: ", trade.ResultRetcode(), " - ", trade.ResultRetcodeDescription());
@@ -353,7 +555,7 @@ void OnTick()
 
    // Dashboard dibuat sepadat mungkin: Comment() tidak bisa scroll, teks yang
    // terlalu panjang terpotong di bawah chart. Target <= 14 baris.
-   string dashboard = "=== EA AVG MARTINGALE v4.3 | " + TimeToString(TimeCurrent(), TIME_DATE|TIME_MINUTES) + " | Sesi: " + (InpUseSessionFilter ? (string)(is_trading_time ? "ON" : "OFF") : "24JAM") + " ===\n";
+   string dashboard = "=== EA AVG MARTINGALE v4.51 | " + TimeToString(TimeCurrent(), TIME_DATE|TIME_MINUTES) + " | Sesi: " + (InpUseSessionFilter ? (string)(is_trading_time ? "ON" : "OFF") : "24JAM") + " ===\n";
    dashboard += "Bid " + DoubleToString(bid, _Digits) + " | Ask " + DoubleToString(ask, _Digits) + " | Spread " + DoubleToString(spread, _Digits) + (InpMaxSpread > 0 ? "/" + DoubleToString(InpMaxSpread, _Digits) + " " + (spread_ok ? "[OK]" : "[X]") : " (off)") + "\n";
 
    if(!InpUseNewsFilter)
@@ -374,10 +576,36 @@ void OnTick()
    dashboard += "--- FILTER " + tf_filter + " (upd " + TimeToString(filter_last_bar, TIME_MINUTES) + ") ---\n";
    dashboard += "[1] BB(" + IntegerToString(InpBBPeriod) + "," + DoubleToString(InpBBDeviation, 1) + ") " + DoubleToString(filter_bb_lower, _Digits) + " / " + DoubleToString(filter_bb_middle, _Digits) + " / " + DoubleToString(filter_bb_upper, _Digits) + " | Lebar " + DoubleToString(filter_bb_width_pct, 3) + "%/" + DoubleToString(InpMaxBBWidthPct, 2) + "% " + (filter_bb_ok ? "[OK]" : "[X]") + "\n";
    dashboard += "[2] ER(" + IntegerToString(InpERPeriod) + ") " + DoubleToString(filter_er, 3) + "/" + DoubleToString(InpMaxER, 2) + " " + (filter_er_ok ? "[OK]" : "[X]") + " | [3] DI " + DoubleToString(filter_di_spread, 1) + "/" + DoubleToString(InpMaxDISpread, 1) + " (" + (filter_di_plus > filter_di_minus ? "NAIK" : "TURUN") + ") | ADX " + DoubleToString(filter_adx, 1) + " " + (filter_adx_rising ? "naik3x" : (filter_adx_falling ? "turun3x" : "datar")) + " " + (filter_adx_ok ? "[OK]" : "[X]") + "\n";
-   dashboard += ">> " + (string)(is_sideways ? "SIDEWAYS - Entry Diizinkan" : "TRENDING - Entry Ditahan");
+   if(InpUseSidewaysFilter)
+      dashboard += ">> " + (string)(is_sideways ? "SIDEWAYS - Entry Diizinkan" : "TRENDING - Entry Ditahan");
+   else
+      dashboard += ">> Filter sideways [1-3]: info saja (tidak menahan entry)";
    if(InpUseIntraGuard)
       dashboard += " | Guard " + DoubleToString(intra_range, _Digits) + "/" + DoubleToString(intra_max, _Digits) + " " + (intra_ok ? "[OK]" : "[X DITAHAN]");
    dashboard += "\n";
+
+   // Baris Trend Detector + akhir pekan
+   if(td_handle != INVALID_HANDLE)
+     {
+      string td_line = "Detector: ";
+      if(!td_ok)
+         td_line += "[X data belum siap - entry ditahan]";
+      else
+        {
+         td_line += (td_state == 1 ? "TREN NAIK" : (td_state == -1 ? "TREN TURUN" : "SIDEWAYS"));
+         td_line += " | tren terakhir " + (td_last_dir == 1 ? "NAIK" : (td_last_dir == -1 ? "TURUN" : "-"));
+         if(InpUsePostTrendWindow)
+            td_line += " | Zona " + (window_ok ? "[OK sisa " + IntegerToString((window_left + 59) / 60) + "m]" :
+                       (td_state != 0 ? "[X tren berjalan]" : "[X tidak aktif]"));
+         if(InpTrendFollowOnly)
+            td_line += " | Searah: " + (td_last_dir == -1 ? "SELL" : (td_last_dir == 1 ? "BUY" : "-"));
+        }
+      dashboard += td_line;
+     }
+   if(InpUseWeekendFilter)
+      dashboard += (td_handle != INVALID_HANDLE ? " | " : "") + string("Weekend ") + (weekend_ok ? "[OK]" : "[X JUMAT MALAM]");
+   if(td_handle != INVALID_HANDLE || InpUseWeekendFilter)
+      dashboard += "\n";
    dashboard += "Zona " + DoubleToString(zone_lower, _Digits) + " - " + DoubleToString(zone_upper, _Digits) + " | Harga " + (bb_width > 0 ? DoubleToString((bid - filter_bb_lower) / bb_width * 100.0, 1) + "%" : "-") + " | Sell " + (sell_zone_ok ? "[OK]" : "[X]") + " Buy " + (buy_zone_ok ? "[OK]" : "[X]") + "\n";
    
    // --- AVERAGING & TAKE PROFIT LOGIC (SELL) ---
@@ -456,7 +684,18 @@ void OnTick()
         }
      }
      
-   Comment(dashboard);
+   // Dashboard: live = tiap tick. Strategy Tester tanpa visualisasi = tidak
+   // digambar (tidak terlihat). Tester visual = maks 4x per detik (mempercepat).
+   bool in_tester = (bool)MQLInfoInteger(MQL_TESTER);
+   bool visual    = (bool)MQLInfoInteger(MQL_VISUAL_MODE);
+   if(!in_tester)
+      Comment(dashboard);
+   else if(visual)
+     {
+      static ulong last_dash_ms = 0;
+      ulong now_ms = GetTickCount64();
+      if(now_ms - last_dash_ms >= 250) { Comment(dashboard); last_dash_ms = now_ms; }
+     }
   }
 
 // --- FUNGSI FILTER SIDEWAYS (dihitung ulang hanya saat candle baru) ---
@@ -467,17 +706,51 @@ void UpdateSidewaysFilter()
    datetime current_bar = iTime(_Symbol, InpFilterTimeFrame, 0);
    if(current_bar == 0 || current_bar == filter_last_bar) return;
 
+   FilterSnap s;
+   if(!ComputeSidewaysFilter(current_bar, s)) return;
+
+   // Semua data berhasil diambil: perbarui cache
+   filter_bb_upper     = s.bb_upper;
+   filter_bb_middle    = s.bb_middle;
+   filter_bb_lower     = s.bb_lower;
+   filter_bb_width_pct = s.bb_width_pct;
+   filter_er_net       = s.er_net;
+   filter_er_total     = s.er_total;
+   filter_er           = s.er;
+   filter_adx          = s.adx;
+   filter_di_plus      = s.di_plus;
+   filter_di_minus     = s.di_minus;
+   filter_di_spread    = s.di_spread;
+   filter_adx_rising   = s.adx_rising;
+   filter_adx_falling  = s.adx_falling;
+   filter_bb_ok        = s.bb_ok;
+   filter_er_ok        = s.er_ok;
+   filter_adx_ok       = s.adx_ok;
+
+   filter_last_bar = current_bar;
+  }
+
+// --- HITUNG 3 FILTER SIDEWAYS SEPERTI YANG TERLIHAT PADA WAKTU eval_time ---
+// eval_time = waktu open sebuah candle InpFilterTimeFrame; yang dinilai adalah
+// candle yang tertutup tepat sebelum waktu itu (untuk candle berjalan: shift 1).
+// Dipakai untuk evaluasi live dan untuk penelusuran histori saat EA start.
+bool ComputeSidewaysFilter(datetime eval_time, FilterSnap &s)
+  {
+   int fs = iBarShift(_Symbol, InpFilterTimeFrame, eval_time, false) + 1;
+   int as = iBarShift(_Symbol, InpADXTimeFrame,    eval_time, false) + 1;
+   if(fs < 1 || as < 1) return false;
+
    // 1. Lebar Bollinger Bands relatif terhadap harga tengah (%)
    double upper[], middle[], lower[];
-   if(CopyBuffer(bb_handle, 0, 1, 1, middle) <= 0 ||
-      CopyBuffer(bb_handle, 1, 1, 1, upper)  <= 0 ||
-      CopyBuffer(bb_handle, 2, 1, 1, lower)  <= 0 ||
-      middle[0] <= 0) return;
+   if(CopyBuffer(bb_handle, 0, fs, 1, middle) <= 0 ||
+      CopyBuffer(bb_handle, 1, fs, 1, upper)  <= 0 ||
+      CopyBuffer(bb_handle, 2, fs, 1, lower)  <= 0 ||
+      middle[0] <= 0) return false;
 
    // 2. Kaufman Efficiency Ratio: jarak bersih / total jarak yang ditempuh
    double close[];
    ArraySetAsSeries(close, true);
-   if(CopyClose(_Symbol, InpFilterTimeFrame, 1, InpERPeriod + 1, close) < InpERPeriod + 1) return;
+   if(CopyClose(_Symbol, InpFilterTimeFrame, fs, InpERPeriod + 1, close) < InpERPeriod + 1) return false;
 
    double net_move = MathAbs(close[0] - close[InpERPeriod]);
    double total_move = 0.0;
@@ -488,34 +761,47 @@ void UpdateSidewaysFilter()
    //    ADX diambil 4 candle untuk mendeteksi arah (naik/turun 3 candle berturut)
    double adx[], di_plus[], di_minus[];
    ArraySetAsSeries(adx, true);
-   if(CopyBuffer(adx_handle, 0, 1, 4, adx)      < 4  ||
-      CopyBuffer(adx_handle, 1, 1, 1, di_plus)  <= 0 ||
-      CopyBuffer(adx_handle, 2, 1, 1, di_minus) <= 0) return;
+   if(CopyBuffer(adx_handle, 0, as, 4, adx)      < 4  ||
+      CopyBuffer(adx_handle, 1, as, 1, di_plus)  <= 0 ||
+      CopyBuffer(adx_handle, 2, as, 1, di_minus) <= 0) return false;
 
-   // Semua data berhasil diambil: perbarui cache
-   filter_bb_upper     = upper[0];
-   filter_bb_middle    = middle[0];
-   filter_bb_lower     = lower[0];
-   filter_bb_width_pct = (upper[0] - lower[0]) / middle[0] * 100.0;
-   filter_er_net       = net_move;
-   filter_er_total     = total_move;
-   filter_er           = (total_move > 0) ? net_move / total_move : 0.0;
-   filter_adx          = adx[0];
-   filter_di_plus      = di_plus[0];
-   filter_di_minus     = di_minus[0];
-   filter_di_spread    = MathAbs(di_plus[0] - di_minus[0]);
-   filter_adx_rising   = (adx[0] > adx[1] && adx[1] > adx[2] && adx[2] > adx[3]);
-   filter_adx_falling  = (adx[0] < adx[1] && adx[1] < adx[2] && adx[2] < adx[3]);
+   s.bb_upper     = upper[0];
+   s.bb_middle    = middle[0];
+   s.bb_lower     = lower[0];
+   s.bb_width_pct = (upper[0] - lower[0]) / middle[0] * 100.0;
+   s.er_net       = net_move;
+   s.er_total     = total_move;
+   s.er           = (total_move > 0) ? net_move / total_move : 0.0;
+   s.adx          = adx[0];
+   s.di_plus      = di_plus[0];
+   s.di_minus     = di_minus[0];
+   s.di_spread    = MathAbs(di_plus[0] - di_minus[0]);
+   s.adx_rising   = (adx[0] > adx[1] && adx[1] > adx[2] && adx[2] > adx[3]);
+   s.adx_falling  = (adx[0] < adx[1] && adx[1] < adx[2] && adx[2] < adx[3]);
 
-   filter_bb_ok  = (filter_bb_width_pct < InpMaxBBWidthPct);
-   filter_er_ok  = (filter_er < InpMaxER);
+   s.bb_ok = (s.bb_width_pct < InpMaxBBWidthPct);
+   s.er_ok = (s.er < InpMaxER);
 
    // Kondisi utama: DI spread kecil (responsif, smoothing tunggal).
    // Rem tambahan: ADX sedang membangun tren (naik 3 candle berturut di atas floor) -> tolak.
-   bool adx_building_trend = (filter_adx_rising && filter_adx > InpADXRiseFloor);
-   filter_adx_ok = (filter_di_spread < InpMaxDISpread) && !adx_building_trend;
+   bool adx_building_trend = (s.adx_rising && s.adx > InpADXRiseFloor);
+   s.adx_ok = (s.di_spread < InpMaxDISpread) && !adx_building_trend;
 
-   filter_last_bar = current_bar;
+   s.sideways = (s.bb_ok && s.er_ok && s.adx_ok);
+   return true;
+  }
+
+// --- FUNGSI FILTER AKHIR PEKAN (WIB) ---
+// true = entry awal ditahan: Jumat mulai InpFridayStopWIB, seluruh Sabtu
+// (market tutup Sabtu dini hari WIB) dan Minggu.
+bool IsWeekendBlock()
+  {
+   MqlDateTime dt;
+   TimeToStruct(TimeGMT() + 25200, dt);
+   int now_min = dt.hour * 60 + dt.min;
+   if(dt.day_of_week == 5 && now_min >= friday_stop_min) return true;   // Jumat malam
+   if(dt.day_of_week == 6 || dt.day_of_week == 0) return true;          // Sabtu / Minggu
+   return false;
   }
 
 // --- FUNGSI FILTER NEWS: cek kalender ekonomi MT5 (refresh tiap 60 detik) ---
