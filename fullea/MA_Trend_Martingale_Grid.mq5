@@ -1,6 +1,6 @@
 //+------------------------------------------------------------------+
 //|                                     MA_Trend_Martingale_Grid.mq5 |
-//|   Versi 4.31 (Sideways ER/DI + Spread/News + MA Trend, tanpa BB) |
+//|   Versi 4.33 (Sideways ER/DI + Kotak + Spread/News + MA Trend)   |
 //+------------------------------------------------------------------+
 //| ALUR PROGRAM (dijalankan setiap tick):                           |
 //|                                                                  |
@@ -37,6 +37,7 @@
 //|      - market sideways (2 filter di langkah 2 lolos semua)       |
 //|      - spread (ask - bid) <= InpMaxSpread (0 = tidak dicek)      |
 //|      - tidak dalam jendela berita (lihat FILTER NEWS di bawah)   |
+//|      - tidak dalam masa tahan breakout (lihat FILTER KOTAK)      |
 //|      - tidak sedang menutup basket Sell (lihat langkah 5)        |
 //|    Buka Buy dgn InpInitialLot jika SEMUA terpenuhi:              |
 //|      - belum ada posisi Buy                                      |
@@ -44,6 +45,7 @@
 //|      - market sideways (2 filter di langkah 2 lolos semua)       |
 //|      - spread <= InpMaxSpread                                    |
 //|      - tidak dalam jendela berita                                |
+//|      - tidak dalam masa tahan breakout                           |
 //|      - tidak sedang menutup basket Buy (lihat langkah 5)         |
 //|      - filter MA lolos (lihat FILTER MA di bawah)                |
 //|    Buy dan Sell BISA terbuka bersamaan (hedging dua arah).       |
@@ -53,6 +55,21 @@
 //|    (default MA50 M15, nilai MA candle berjalan / shift 0).       |
 //|    InpMAFilterSell = true (default true): Sell awal              |
 //|    hanya jika bid < MA. Averaging tidak terpengaruh filter ini.  |
+//|                                                                  |
+//|    FILTER KOTAK (InpUseBoxFilter, dicek TIAP TICK, entry awal    |
+//|    saja) = peringatan dini tren mendadak:                        |
+//|    Kotak = high tertinggi & low terendah InpBoxPeriod candle     |
+//|    TERTUTUP di InpBoxTimeFrame (default 20 x M15 ~ 5 jam),       |
+//|    dihitung ulang tiap candle baru. Breakout jika                |
+//|      bid > atap + jarak  ATAU  bid < lantai - jarak,             |
+//|    jarak = InpBoxBufferATR x ATR(InpBoxATRPeriod) candle         |
+//|    tertutup terakhir. Sesudah breakout, entry awal KEDUA arah    |
+//|    ditahan sampai akhir candle breakout + InpBoxCooldownBars     |
+//|    candle; breakout baru memperpanjang masa tahan. Saat EA baru  |
+//|    dipasang, candle-candle terakhir diperiksa ulang supaya masa  |
+//|    tahan yang masih berlaku tidak hilang. Kotak digambar di      |
+//|    chart (InpShowBox): persegi = kotak, garis putus = batas      |
+//|    pemicu, panah = titik breakout. Averaging tidak terpengaruh.  |
 //|                                                                  |
 //|    FILTER NEWS (InpUseNewsFilter), dua lapis, cukup satu kena:   |
 //|    a. Kalender ekonomi MT5: berita mata uang InpNewsCurrencies   |
@@ -92,7 +109,7 @@
 //| 6. DASHBOARD                                                     |
 //|    Comment() di chart: status sesi, bid/ask/spread + status,     |
 //|    status news (berita aktif / berikutnya / blackout), nilai &   |
-//|    status 2 filter sideways, status filter MA, dan untuk tiap    |
+//|    status 2 filter sideways + kotak, status filter MA, tiap      |
 //|    arah: jumlah posisi (+ tanda MENUTUP SEMUA saat penutupan     |
 //|    basket berlangsung), total lot, floating, harga averaging     |
 //|    berikutnya, BEP, dan target TP.                               |
@@ -112,15 +129,15 @@
 //+------------------------------------------------------------------+
 #property copyright "Strategi Trading"
 #property link      "https://www.mql5.com"
-#property version   "4.31"
+#property version   "4.33"
 
 #include <Trade\Trade.mqh>
 
 //--- Input Parameters --- 
 input group "=== SETTING LOT & GRID ==="
 input double   InpInitialLot         = 0.01;
-input double   InpGridDistance       = 2.0;     // Jarak Averaging
-input int      InpMaxPositions       = 99;      // Maksimal Posisi Averaging
+input double   InpGridDistance       = 2.5;     // Jarak Averaging
+input int      InpMaxPositions       = 25;      // Maksimal Posisi Averaging
 input double   InpTakeProfitSingle   = 1.0;
 input double   InpTakeProfitBEP      = 1.0;     // TP BEP
 input double   InpLotMultiplier      = 1.2;
@@ -134,6 +151,17 @@ input ENUM_TIMEFRAMES InpADXTimeFrame = PERIOD_M15; // Timeframe ADX/DI (konteks
 input int      InpADXPeriod          = 20;         // Periode ADX/DI (20 di M15 ~ cakupan 5 jam)
 input double   InpMaxDISpread        = 14.0;       // Maks |+DI - -DI| (kecil = tidak ada arah dominan)
 input double   InpADXRiseFloor       = 15.0;       // Rem: tolak jika ADX naik 3 candle berturut DAN ADX > nilai ini
+
+input group "=== FILTER BREAKOUT KOTAK (entry awal saja, dicek tiap tick) ==="
+input bool            InpUseBoxFilter     = true;         // Tahan entry awal saat harga keluar dari kotak
+input ENUM_TIMEFRAMES InpBoxTimeFrame     = PERIOD_M15;   // Timeframe kotak
+input int             InpBoxPeriod        = 20;           // Jumlah candle tertutup pembentuk kotak (20 x M15 ~ 5 jam)
+input double          InpBoxBufferATR     = 0.2;          // Jarak pengaman di luar kotak (x ATR), 0 = tanpa jarak
+input int             InpBoxATRPeriod     = 14;           // Periode ATR untuk jarak pengaman
+input int             InpBoxCooldownBars  = 4;            // Masa tahan: jumlah candle sesudah candle breakout
+input bool            InpShowBox          = true;         // Gambar kotak di chart
+input color           InpBoxColor         = clrDodgerBlue; // Warna kotak saat normal
+input color           InpBoxColorHold     = clrOrangeRed;  // Warna kotak saat entry ditahan (breakout)
 
 input group "=== AKTIVASI SESI TRADING ==="
 input bool     InpUseSessionFilter   = false;     // true: entry hanya di sesi di bawah | false: entry 24 jam
@@ -162,8 +190,8 @@ input bool     InpUseNewsFilter      = true;     // Aktifkan filter berita
 input string   InpNewsCurrencies     = "USD";    // Mata uang yang dipantau, pisahkan koma (mis. "USD,EUR")
 input bool     InpNewsHighOnly       = true;     // true: hanya dampak tinggi | false: tinggi + sedang
 input int      InpNewsMinutesBefore  = 30;       // Tahan entry X menit sebelum berita
-input int      InpNewsMinutesAfter   = 60;       // Tahan entry X menit sesudah berita
-input string   InpBlackout1          = "18:15-22:15"; // Jendela larangan manual WIB (cadangan, aktif juga di tester)
+input int      InpNewsMinutesAfter   = 120;       // Tahan entry X menit sesudah berita
+input string   InpBlackout1          = "17:00-22:15"; // Jendela larangan manual WIB (cadangan, aktif juga di tester)
 input string   InpBlackout2          = "03:00-09:00"; // Jendela larangan manual WIB
 input string   InpBlackout3          = "";       // Jendela larangan manual WIB (kosong = tidak dipakai)
 
@@ -189,6 +217,18 @@ double   filter_er_net = 0.0, filter_er_total = 0.0;
 double   filter_di_plus = 0.0, filter_di_minus = 0.0, filter_di_spread = 0.0;
 bool     filter_adx_rising = false, filter_adx_falling = false;
 bool     filter_er_ok = false, filter_adx_ok = false;
+
+// Filter breakout kotak. Kotak dihitung ulang tiap candle InpBoxTimeFrame baru,
+// breakout dicek tiap tick. box_hold_until = akhir masa tahan entry awal.
+#define BOX_PREFIX "MTMG_BOX_"
+int      atr_handle = INVALID_HANDLE;
+datetime box_last_bar = 0, box_time_start = 0;
+double   box_top = 0.0, box_bottom = 0.0, box_buffer = 0.0;
+bool     box_ready = false;
+datetime box_hold_until = 0, box_break_time = 0, box_mark_bar = 0;
+int      box_break_dir = 0;            // 1 = tembus atap, -1 = tembus lantai
+bool     box_can_draw = false, box_redraw = false, box_drawn_hold = false;
+string   box_symbol = "";              // simbol pemilik data kotak di atas
 
 // Status penutupan basket: TP sudah tersentuh tapi belum semua posisi tertutup.
 // Selama flag aktif, EA terus mencoba menutup tiap tick (apa pun harganya)
@@ -219,7 +259,49 @@ int OnInit()
       if(ma_handle == INVALID_HANDLE) { Print("Gagal memuat indikator MA"); return(INIT_FAILED); }
      }
 
+   if(InpUseBoxFilter)
+     {
+      if(InpBoxPeriod < 2 || InpBoxATRPeriod < 1 || InpBoxBufferATR < 0 || InpBoxCooldownBars < 0)
+        { Print("Input filter kotak tidak valid (periode >= 2, ATR >= 1, jarak >= 0, masa tahan >= 0)"); return(INIT_PARAMETERS_INCORRECT); }
+      atr_handle = iATR(_Symbol, InpBoxTimeFrame, InpBoxATRPeriod);
+      if(atr_handle == INVALID_HANDLE) { Print("Gagal memuat indikator ATR"); return(INIT_FAILED); }
+      // Di tester non-visual tidak ada chart: lewati semua operasi objek
+      box_can_draw = InpShowBox && (!MQLInfoInteger(MQL_TESTER) || MQLInfoInteger(MQL_VISUAL_MODE));
+     }
+
+   // Saat timeframe/simbol chart atau input diganti, EA TIDAK dimuat ulang: variabel
+   // global tetap hidup dan hanya OnDeinit + OnInit yang dipanggil. Maka gambar kotak
+   // dipaksa digambar ulang, dan data kotak milik simbol lain dibuang.
+   if(box_symbol != _Symbol)
+     {
+      ResetBoxState();
+      ObjectsDeleteAll(0, BOX_PREFIX);
+      box_symbol = _Symbol;
+     }
+   if(!box_can_draw) ObjectsDeleteAll(0, BOX_PREFIX);
+   box_redraw = true;
+
    return(INIT_SUCCEEDED);
+  }
+
+// --- FUNGSI DEINISIALISASI ---
+// Ganti timeframe/simbol chart: objek kotak dibiarkan (masa tahan tetap berlaku).
+// Ganti input: kotak dihitung ulang dari awal dengan setelan baru.
+// Selain itu (EA dilepas, terminal ditutup, dll.): objek kotak dibersihkan.
+void OnDeinit(const int reason)
+  {
+   if(reason == REASON_CHARTCHANGE) return;
+   if(reason == REASON_PARAMETERS) ResetBoxState();
+   ObjectsDeleteAll(0, BOX_PREFIX);
+  }
+
+void ResetBoxState()
+  {
+   box_last_bar = 0; box_time_start = 0;
+   box_top = 0.0; box_bottom = 0.0; box_buffer = 0.0;
+   box_ready = false;
+   box_hold_until = 0; box_break_time = 0; box_mark_bar = 0;
+   box_break_dir = 0;
   }
 
 // --- FUNGSI UTAMA (BERJALAN SETIAP TICK HARGA) ---
@@ -286,7 +368,14 @@ void OnTick()
    bool in_blackout = IsManualBlackout();
    bool news_ok = !InpUseNewsFilter || (!news_active && !in_blackout);
 
-   bool entry_allowed = is_trading_time && is_sideways && spread_ok && news_ok;
+   // Filter breakout kotak (hanya entry awal): tahan selama masa tahan sesudah breakout.
+   // Jika kotak belum siap (data belum ada), entry awal ditahan dulu.
+   UpdateBoxFilter(bid);
+   bool box_hold = (InpUseBoxFilter && TimeCurrent() < box_hold_until);
+   bool box_ok   = !InpUseBoxFilter || (box_ready && !box_hold);
+   DrawBox(box_hold);
+
+   bool entry_allowed = is_trading_time && is_sideways && spread_ok && news_ok && box_ok;
 
    // Filter MA (hanya entry awal): Buy hanya di atas MA, Sell opsional hanya di bawah MA.
    // Jika data MA belum siap (ma_value = 0), entry yang difilter ditahan dulu.
@@ -317,7 +406,7 @@ void OnTick()
 
    // Dashboard dibuat sepadat mungkin: Comment() tidak bisa scroll, teks yang
    // terlalu panjang terpotong di bawah chart. Target <= 14 baris.
-   string dashboard = "=== MA TREND MARTINGALE GRID v4.31 | " + TimeToString(TimeCurrent(), TIME_DATE|TIME_MINUTES) + " | Sesi: " + (InpUseSessionFilter ? (string)(is_trading_time ? "ON" : "OFF") : "24JAM") + " ===\n";
+   string dashboard = "=== MA TREND MARTINGALE GRID v4.33 | " + TimeToString(TimeCurrent(), TIME_DATE|TIME_MINUTES) + " | Sesi: " + (InpUseSessionFilter ? (string)(is_trading_time ? "ON" : "OFF") : "24JAM") + " ===\n";
    dashboard += "Bid " + DoubleToString(bid, _Digits) + " | Ask " + DoubleToString(ask, _Digits) + " | Spread " + DoubleToString(spread, _Digits) + (InpMaxSpread > 0 ? "/" + DoubleToString(InpMaxSpread, _Digits) + " " + (spread_ok ? "[OK]" : "[X]") : " (off)") + "\n";
 
    if(!InpUseNewsFilter)
@@ -337,7 +426,21 @@ void OnTick()
 
    dashboard += "--- FILTER " + tf_filter + " (upd " + TimeToString(filter_last_bar, TIME_MINUTES) + ") ---\n";
    dashboard += "[1] ER(" + IntegerToString(InpERPeriod) + ") " + DoubleToString(filter_er, 3) + "/" + DoubleToString(InpMaxER, 2) + " " + (filter_er_ok ? "[OK]" : "[X]") + " | [2] DI " + DoubleToString(filter_di_spread, 1) + "/" + DoubleToString(InpMaxDISpread, 1) + " (" + (filter_di_plus > filter_di_minus ? "NAIK" : "TURUN") + ") | ADX " + DoubleToString(filter_adx, 1) + " " + (filter_adx_rising ? "naik3x" : (filter_adx_falling ? "turun3x" : "datar")) + " " + (filter_adx_ok ? "[OK]" : "[X]") + "\n";
-   dashboard += ">> " + (string)(is_sideways ? "SIDEWAYS - Entry Diizinkan" : "TRENDING - Entry Ditahan")
+   if(!InpUseBoxFilter)
+      dashboard += "[3] KOTAK off\n";
+   else if(!box_ready)
+      dashboard += "[3] KOTAK data belum siap [X]\n";
+   else
+     {
+      string box_line = "[3] KOTAK " + StringSubstr(EnumToString(InpBoxTimeFrame), 7) + "(" + IntegerToString(InpBoxPeriod) + ") "
+                        + DoubleToString(box_bottom, _Digits) + "-" + DoubleToString(box_top, _Digits) + " jarak " + DoubleToString(box_buffer, _Digits);
+      if(box_hold)
+         box_line += " [X] TEMBUS " + (box_break_dir > 0 ? "ATAP" : "LANTAI") + " " + TimeToString(box_break_time, TIME_MINUTES) + ", tahan s/d " + TimeToString(box_hold_until, TIME_MINUTES);
+      else
+         box_line += " [OK]";
+      dashboard += box_line + "\n";
+     }
+   dashboard += ">> " + (string)(!is_sideways ? "TRENDING - Entry Ditahan" : (box_ok ? "SIDEWAYS - Entry Diizinkan" : "BREAKOUT KOTAK - Entry Ditahan"))
                + (InpUseMAFilter ? " | MA" + IntegerToString(InpMAPeriod) + " " + EnumToString(InpMATimeFrame) + " " + DoubleToString(ma_value, _Digits) + " Buy " + (ma_buy_ok ? "[OK]" : "[X]") + (InpMAFilterSell ? " Sell " + (ma_sell_ok ? "[OK]" : "[X]") : "") : " | MA off") + "\n";
    
    // --- AVERAGING & TAKE PROFIT LOGIC (SELL) ---
@@ -464,6 +567,153 @@ void UpdateSidewaysFilter()
    filter_adx_ok = (filter_di_spread < InpMaxDISpread) && !adx_building_trend;
 
    filter_last_bar = current_bar;
+  }
+
+// --- FUNGSI FILTER BREAKOUT KOTAK ---
+// Kotak = high tertinggi & low terendah InpBoxPeriod candle TERTUTUP (candle berjalan
+// tidak ikut, supaya harga bisa "keluar"). Dihitung ulang tiap candle baru, breakout
+// dicek tiap tick. Breakout menahan entry awal sampai akhir candle breakout +
+// InpBoxCooldownBars candle. Jika data belum siap, kotak lama dipertahankan.
+void UpdateBoxFilter(double bid)
+  {
+   if(!InpUseBoxFilter) return;
+
+   int psec = PeriodSeconds(InpBoxTimeFrame);
+   datetime current_bar = iTime(_Symbol, InpBoxTimeFrame, 0);
+   if(current_bar == 0) return;
+
+   if(current_bar != box_last_bar)
+     {
+      // Saat pertama jalan, candle tertutup terakhir ikut diperiksa (scan) supaya
+      // masa tahan dari breakout sebelum EA dipasang/restart tidak hilang.
+      int scan = (box_last_bar == 0) ? InpBoxCooldownBars : 0;
+      int need = InpBoxPeriod + scan;
+
+      double high[], low[], atr[];
+      datetime tm[];
+      ArraySetAsSeries(high, true); ArraySetAsSeries(low, true);
+      ArraySetAsSeries(atr, true);  ArraySetAsSeries(tm, true);
+      // Indeks k pada array = candle shift k+1 (0 = candle tertutup terakhir)
+      if(CopyHigh(_Symbol, InpBoxTimeFrame, 1, need, high) < need ||
+         CopyLow(_Symbol, InpBoxTimeFrame, 1, need, low)   < need ||
+         CopyTime(_Symbol, InpBoxTimeFrame, 1, need, tm)   < need ||
+         CopyBuffer(atr_handle, 0, 1, scan + 1, atr)       < scan + 1) return;
+
+      // Dari candle terlama ke terbaru, sehingga breakout terbaru yang dipakai
+      for(int j = scan - 1; j >= 0; j--)
+        {
+         double top = high[j + 1], bottom = low[j + 1];
+         for(int k = j + 2; k <= j + InpBoxPeriod; k++)
+           {
+            if(high[k] > top)    top = high[k];
+            if(low[k]  < bottom) bottom = low[k];
+           }
+         double buf = InpBoxBufferATR * atr[j + 1];
+         int dir = (high[j] > top + buf) ? 1 : ((low[j] < bottom - buf) ? -1 : 0);
+         if(dir != 0)
+           {
+            box_break_dir  = dir;
+            box_break_time = tm[j];
+            box_hold_until = tm[j] + (datetime)((1 + InpBoxCooldownBars) * psec);
+           }
+        }
+
+      double top = high[0], bottom = low[0];
+      for(int k = 1; k < InpBoxPeriod; k++)
+        {
+         if(high[k] > top)    top = high[k];
+         if(low[k]  < bottom) bottom = low[k];
+        }
+
+      box_top        = top;
+      box_bottom     = bottom;
+      box_buffer     = InpBoxBufferATR * atr[0];
+      box_time_start = tm[InpBoxPeriod - 1];
+      box_last_bar   = current_bar;
+      box_ready      = true;
+      box_redraw     = true;
+     }
+
+   if(!box_ready || bid <= 0) return;
+
+   // Cek breakout tiap tick terhadap kotak + jarak pengaman
+   int dir = (bid > box_top + box_buffer) ? 1 : ((bid < box_bottom - box_buffer) ? -1 : 0);
+   if(dir == 0) return;
+
+   box_hold_until = box_last_bar + (datetime)((1 + InpBoxCooldownBars) * psec);
+
+   // Catat & tandai sekali per candle (atau saat arah berganti)
+   if(box_mark_bar != box_last_bar || dir != box_break_dir)
+     {
+      box_break_dir  = dir;
+      box_break_time = TimeCurrent();
+      box_mark_bar   = box_last_bar;
+      Print("Breakout kotak ", (dir > 0 ? "ATAP " : "LANTAI "), DoubleToString(dir > 0 ? box_top : box_bottom, _Digits),
+            " (bid ", DoubleToString(bid, _Digits), "): entry awal ditahan s/d ", TimeToString(box_hold_until, TIME_DATE|TIME_MINUTES));
+
+      if(box_can_draw)
+        {
+         string name = BOX_PREFIX + "BRK_" + IntegerToString((long)box_last_bar) + (dir > 0 ? "_U" : "_D");
+         if(ObjectFind(0, name) < 0 && ObjectCreate(0, name, OBJ_ARROW, 0, TimeCurrent(), bid))
+           {
+            ObjectSetInteger(0, name, OBJPROP_ARROWCODE, dir > 0 ? 233 : 234);
+            ObjectSetInteger(0, name, OBJPROP_ANCHOR, dir > 0 ? ANCHOR_TOP : ANCHOR_BOTTOM);
+            ObjectSetInteger(0, name, OBJPROP_COLOR, InpBoxColorHold);
+            ObjectSetInteger(0, name, OBJPROP_WIDTH, 2);
+            ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+            ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+            ObjectSetString(0, name, OBJPROP_TOOLTIP, "Breakout kotak " + (dir > 0 ? "atap" : "lantai"));
+           }
+        }
+      box_redraw = true;
+     }
+  }
+
+// --- FUNGSI GAMBAR KOTAK DI CHART ---
+// Persegi = kotak (atap/lantai), garis putus-putus = batas pemicu (kotak +/- jarak).
+// Hanya digambar ulang saat kotak berubah atau status tahan berganti.
+void DrawBox(bool in_hold)
+  {
+   if(!box_can_draw || !box_ready) return;
+   if(!box_redraw && in_hold == box_drawn_hold) return;
+
+   color clr = in_hold ? InpBoxColorHold : InpBoxColor;
+   datetime t1 = box_time_start;
+   datetime t2 = box_last_bar + (datetime)PeriodSeconds(InpBoxTimeFrame);
+
+   SetBoxObject(BOX_PREFIX + "RECT", OBJ_RECTANGLE, t1, box_top, t2, box_bottom, clr, STYLE_SOLID, 2);
+   if(box_buffer > 0)
+     {
+      SetBoxObject(BOX_PREFIX + "TRIG_UP", OBJ_TREND, t1, box_top + box_buffer,    t2, box_top + box_buffer,    clr, STYLE_DOT, 1);
+      SetBoxObject(BOX_PREFIX + "TRIG_DN", OBJ_TREND, t1, box_bottom - box_buffer, t2, box_bottom - box_buffer, clr, STYLE_DOT, 1);
+     }
+   else
+     {
+      ObjectDelete(0, BOX_PREFIX + "TRIG_UP");
+      ObjectDelete(0, BOX_PREFIX + "TRIG_DN");
+     }
+
+   box_redraw = false;
+   box_drawn_hold = in_hold;
+   ChartRedraw(0);
+  }
+
+void SetBoxObject(string name, ENUM_OBJECT type, datetime t1, double p1, datetime t2, double p2, color clr, ENUM_LINE_STYLE style, int width)
+  {
+   if(ObjectFind(0, name) < 0)
+     {
+      if(!ObjectCreate(0, name, type, 0, t1, p1, t2, p2)) return;
+      ObjectSetInteger(0, name, OBJPROP_FILL, false);
+      ObjectSetInteger(0, name, OBJPROP_BACK, true);
+      ObjectSetInteger(0, name, OBJPROP_RAY_RIGHT, false);
+      ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+      ObjectSetInteger(0, name, OBJPROP_STYLE, style);
+      ObjectSetInteger(0, name, OBJPROP_WIDTH, width);
+     }
+   ObjectMove(0, name, 0, t1, p1);
+   ObjectMove(0, name, 1, t2, p2);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
   }
 
 // --- FUNGSI FILTER NEWS: cek kalender ekonomi MT5 (refresh tiap 60 detik) ---
