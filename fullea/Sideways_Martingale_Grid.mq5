@@ -494,58 +494,98 @@ void OnTick()
      }
 
    // --- DASHBOARD LAYAR ---
-   string tf_filter = EnumToString(InpFilterTimeFrame);
-   string tf_adx    = EnumToString(InpADXTimeFrame);
+   // Urutan baca: kesimpulan dulu, lalu satu syarat per baris. Tanda di depan baris:
+   // [OK] lolos, [X] gagal, [--] dimatikan. Bagian yang gagal diberi [X] di belakangnya.
+   // Comment() tidak bisa scroll, teks yang terlalu panjang terpotong di bawah
+   // chart: target <= 14 baris (10 baris ini + 2 baris per arah yang punya posisi).
+   bool can_buy  = entry_allowed && ma_buy_ok;
+   bool can_sell = entry_allowed && ma_sell_ok;
+   bool di_ok    = (filter_di_spread < InpMaxDISpread);
+   bool adx_brake = (filter_adx_rising && filter_adx > InpADXRiseFloor);
 
-   // Dashboard dibuat sepadat mungkin: Comment() tidak bisa scroll, teks yang
-   // terlalu panjang terpotong di bawah chart. Target <= 14 baris.
-   string dashboard = "=== SIDEWAYS MARTINGALE GRID v4.37 | " + TimeToString(TimeCurrent(), TIME_DATE|TIME_MINUTES) + " | Sesi: " + (InpUseSessionFilter ? (string)(is_trading_time ? "ON" : "OFF") : "24JAM") + " ===\n";
-   dashboard += "Bid " + DoubleToString(bid, _Digits) + " | Ask " + DoubleToString(ask, _Digits) + " | Spread " + DoubleToString(spread, _Digits) + (InpMaxSpread > 0 ? "/" + DoubleToString(InpMaxSpread, _Digits) + " " + (spread_ok ? "[OK]" : "[X]") : " (off)") + "\n";
+   // Daftar penyebab posisi pertama ditahan, untuk baris kesimpulan
+   string why = "";
+   if(!is_trading_time) why += ", di luar jam trading";
+   if(!news_ok)         why += ", ada berita";
+   if(!spread_ok)       why += ", spread lebar";
+   if(!filter_er_ok)    why += ", harga bergerak lurus";
+   if(!filter_adx_ok)   why += ", arah terlalu kuat";
+   if(!box_ok)          why += (box_ready ? ", harga tembus kotak" : ", data kotak belum siap");
+   if(!bb_ok)           why += (!bb_ready ? ", data pita BB belum siap" : (!bb_width_ok ? ", pita BB lebar" : ", harga di luar pita BB"));
+   if(ma_in_zone)       why += ", harga terlalu dekat MA";
+   if(why == "" && !can_buy && !can_sell) why = (ma_value <= 0 ? ", data MA belum siap" : ", harga tepat di MA");
+   if(why != "") why = StringSubstr(why, 2);
 
-   if(!InpUseNewsFilter)
-      dashboard += "News: nonaktif\n";
-   else
-     {
-      string news_line = "News: ";
-      if(news_active)
-         news_line += "[X] " + news_active_name + " @ " + TimeToString(news_active_time, TIME_MINUTES);
-      else
-         news_line += (news_calendar_ok ? "[OK]" : "[kalender off]");
-      news_line += " | Blackout " + (in_blackout ? "[X AKTIF]" : "[OK]");
-      if(!news_active && news_calendar_ok && news_next_time > 0)
-         news_line += " | Next: " + news_next_name + " @ " + TimeToString(news_next_time, TIME_MINUTES);
-      dashboard += news_line + "\n";
-     }
+   string verdict;
+   if(can_buy && can_sell) verdict = "BOLEH BUY & SELL";
+   else if(can_buy)        verdict = "HANYA BUY (Sell ditahan: harga di atas MA)";
+   else if(can_sell)       verdict = "HANYA SELL (Buy ditahan: harga di bawah MA)";
+   else                    verdict = "DITAHAN | Sebab: " + why;
 
-   dashboard += "--- FILTER " + tf_filter + " (upd " + TimeToString(filter_last_bar, TIME_MINUTES) + ") ---\n";
-   dashboard += "[1] ER(" + IntegerToString(InpERPeriod) + ") " + DoubleToString(filter_er, 3) + "/" + DoubleToString(InpMaxER, 2) + " " + (filter_er_ok ? "[OK]" : "[X]") + " | [2] DI " + DoubleToString(filter_di_spread, 1) + "/" + DoubleToString(InpMaxDISpread, 1) + " (" + (filter_di_plus > filter_di_minus ? "NAIK" : "TURUN") + ") | ADX " + DoubleToString(filter_adx, 1) + " " + (filter_adx_rising ? "naik3x" : (filter_adx_falling ? "turun3x" : "datar")) + " " + (filter_adx_ok ? "[OK]" : "[X]") + "\n";
+   string dashboard = "SIDEWAYS MARTINGALE GRID v4.37 | " + TimeToString(TimeCurrent(), TIME_DATE|TIME_MINUTES) + "\n";
+   dashboard += ">> POSISI BARU: " + verdict + "\n";
+   dashboard += "--- Syarat posisi PERTAMA (lanjutan martingale tidak ikut ditahan) ---\n";
+
+   // Jam trading & berita
+   string news_text;
+   if(!InpUseNewsFilter)     news_text = "tidak dicek";
+   else if(news_active)      news_text = news_active_name + " @ " + TimeToString(news_active_time, TIME_MINUTES) + " [X]";
+   else if(in_blackout)      news_text = "jam larangan manual aktif [X]";
+   else if(!news_calendar_ok) news_text = "kalender mati";
+   else                      news_text = "aman" + (news_next_time > 0 ? ", berikutnya " + news_next_name + " @ " + TimeToString(news_next_time, TIME_MINUTES) : "");
+   dashboard += ((is_trading_time && news_ok) ? "[OK]" : "[X]") + " Jam trading: "
+                + (!InpUseSessionFilter ? "24 jam" : (is_trading_time ? "sesi aktif" : "di luar sesi [X]"))
+                + " | Berita: " + news_text + "\n";
+
+   // Spread
+   dashboard += (InpMaxSpread > 0 ? (spread_ok ? "[OK]" : "[X]") : "[--]") + " Spread: " + DoubleToString(spread, _Digits)
+                + (InpMaxSpread > 0 ? " (maks " + DoubleToString(InpMaxSpread, _Digits) + ")" : " (tidak dicek)")
+                + " | Bid " + DoubleToString(bid, _Digits) + " Ask " + DoubleToString(ask, _Digits) + "\n";
+
+   // [1] Efficiency Ratio: kecil = harga bolak-balik, besar = harga bergerak lurus
+   dashboard += (filter_er_ok ? "[OK]" : "[X]") + " Gerak bolak-balik: ER " + DoubleToString(filter_er, 3) + " (maks " + DoubleToString(InpMaxER, 2) + ")"
+                + " | dihitung " + TimeToString(filter_last_bar, TIME_MINUTES) + "\n";
+
+   // [2] DI/ADX: selisih DI = seberapa condong ke satu arah, ADX naik = arah makin kuat
+   dashboard += (filter_adx_ok ? "[OK]" : "[X]") + " Kekuatan arah: selisih DI " + DoubleToString(filter_di_spread, 1) + " (maks " + DoubleToString(InpMaxDISpread, 1) + ")"
+                + " condong " + (filter_di_plus > filter_di_minus ? "NAIK" : "TURUN") + (di_ok ? "" : " [X]")
+                + " | ADX " + DoubleToString(filter_adx, 1) + " " + (filter_adx_rising ? "naik 3 candle" : (filter_adx_falling ? "turun 3 candle" : "datar"))
+                + (adx_brake ? " = arah menguat [X]" : "") + "\n";
+
+   // [3] Kotak: harga tertinggi & terendah beberapa jam terakhir
+   string box_name = "Kotak " + IntegerToString(InpBoxPeriod) + " candle " + StringSubstr(EnumToString(InpBoxTimeFrame), 7) + ": ";
    if(!InpUseBoxFilter)
-      dashboard += "[3] KOTAK off\n";
+      dashboard += "[--] " + box_name + "tidak dicek\n";
    else if(!box_ready)
-      dashboard += "[3] KOTAK data belum siap [X]\n";
+      dashboard += "[X] " + box_name + "data belum siap\n";
    else
-     {
-      string box_line = "[3] KOTAK " + StringSubstr(EnumToString(InpBoxTimeFrame), 7) + "(" + IntegerToString(InpBoxPeriod) + ") "
-                        + DoubleToString(box_bottom, _Digits) + "-" + DoubleToString(box_top, _Digits) + " jarak " + DoubleToString(box_buffer, _Digits);
-      if(box_hold)
-         box_line += " [X] TEMBUS " + (box_break_dir > 0 ? "ATAP" : "LANTAI") + " " + TimeToString(box_break_time, TIME_MINUTES) + ", tahan s/d " + TimeToString(box_hold_until, TIME_MINUTES);
-      else
-         box_line += " [OK]";
-      dashboard += box_line + "\n";
-     }
+      dashboard += (box_hold ? "[X] " : "[OK] ") + box_name + DoubleToString(box_bottom, _Digits) + " - " + DoubleToString(box_top, _Digits)
+                   + (box_hold ? " | tembus " + (string)(box_break_dir > 0 ? "ATAP" : "LANTAI") + " " + TimeToString(box_break_time, TIME_MINUTES) + ", tunggu s/d " + TimeToString(box_hold_until, TIME_MINUTES)
+                               : " | harga masih di dalam") + "\n";
+
+   // [4] Bollinger Band: pita lebar = ayunan harga besar
    if(!InpUseBBFilter)
-      dashboard += "[4] BB off\n";
+      dashboard += "[--] Pita BB: tidak dicek\n";
    else if(!bb_ready)
-      dashboard += "[4] BB data belum siap [X]\n";
+      dashboard += "[X] Pita BB: data belum siap\n";
    else
-      dashboard += "[4] BB " + StringSubstr(EnumToString(InpBBTimeFrame), 7) + "(" + IntegerToString(InpBBPeriod) + "," + DoubleToString(InpBBDeviation, 1) + ") "
-                   + "lebar " + DoubleToString(bb_width, _Digits)
-                   + " | buka " + DoubleToString(bb_width_ratio, 2) + "/" + DoubleToString(InpBBMaxWidthRatio, 2) + " " + (bb_open_ok ? "[OK]" : "[X MELEBAR]")
-                   + (InpBBBaselinePeriod > 0 ? " | normal " + DoubleToString(bb_width_base, _Digits) + " x" + DoubleToString(bb_base_ratio, 2) + "/" + DoubleToString(InpBBMaxBaselineRatio, 2) + " " + (bb_base_ok ? "[OK]" : "[X LEBAR]") : "")
-                   + (InpBBMaxWidth > 0 ? " | maks " + DoubleToString(InpBBMaxWidth, _Digits) + " " + (bb_abs_ok ? "[OK]" : "[X LEBAR]") : "")
-                   + (InpBBRequireInside ? " | harga " + (bb_inside ? "di dalam [OK]" : (bid > bb_upper ? "di atas pita [X]" : "di bawah pita [X]")) : "") + "\n";
-   dashboard += ">> " + (string)(!is_sideways ? "TRENDING - Entry Ditahan" : (box_ok ? "SIDEWAYS - Entry Diizinkan" : "BREAKOUT KOTAK - Entry Ditahan"))
-               + (InpUseMAFilter ? " | MA" + IntegerToString(InpMAPeriod) + " " + EnumToString(InpMATimeFrame) + " " + DoubleToString(ma_value, _Digits) + " Buy " + (ma_buy_ok ? "[OK]" : "[X]") + ((InpMAFilterSell || InpMAZoneDistance > 0) ? " Sell " + (ma_sell_ok ? "[OK]" : "[X]") : "") + (InpMAZoneDistance > 0 ? " | Area +/-" + DoubleToString(InpMAZoneDistance, _Digits) + (ma_in_zone ? " [X DI AREA MA]" : " [OK]") : "") : " | MA off") + "\n";
+      dashboard += (bb_ok ? "[OK]" : "[X]") + " Pita BB: lebar " + DoubleToString(bb_width, _Digits)
+                   + (InpBBBaselinePeriod > 0 ? " = " + DoubleToString(bb_base_ratio, 2) + "x normal (maks " + DoubleToString(InpBBMaxBaselineRatio, 2) + "x)" + (bb_base_ok ? "" : " [X]") : "")
+                   + " | " + DoubleToString(bb_width_ratio, 2) + "x rata-rata (maks " + DoubleToString(InpBBMaxWidthRatio, 2) + "x)" + (bb_open_ok ? "" : " [X]")
+                   + (InpBBMaxWidth > 0 ? " | batas lebar " + DoubleToString(InpBBMaxWidth, _Digits) + (bb_abs_ok ? "" : " [X]") : "")
+                   + (InpBBRequireInside ? " | harga " + (bb_inside ? "di dalam pita" : (bid > bb_upper ? "di atas pita [X]" : "di bawah pita [X]")) : "") + "\n";
+
+   // MA: menentukan arah yang boleh dibuka
+   string ma_name = "MA" + IntegerToString(InpMAPeriod) + " " + StringSubstr(EnumToString(InpMATimeFrame), 7) + ": ";
+   if(!InpUseMAFilter)
+      dashboard += "[--] MA: tidak dicek\n";
+   else if(ma_value <= 0)
+      dashboard += "[X] " + ma_name + "data belum siap\n";
+   else if(ma_in_zone)
+      dashboard += "[X] " + ma_name + DoubleToString(ma_value, _Digits) + ", harga terlalu dekat (dalam +/-" + DoubleToString(InpMAZoneDistance, _Digits) + ") -> Buy tidak, Sell tidak\n";
+   else
+      dashboard += ((ma_buy_ok || ma_sell_ok) ? "[OK] " : "[X] ") + ma_name + DoubleToString(ma_value, _Digits) + ", harga " + (bid > ma_value ? "DI ATAS" : "DI BAWAH")
+                   + " -> Buy " + (ma_buy_ok ? "boleh" : "tidak") + ", Sell " + (ma_sell_ok ? "boleh" : "tidak") + "\n";
    
    // --- AVERAGING & TAKE PROFIT LOGIC (SELL) ---
    if(sell_count > 0 && sum_sell_volume > 0)
