@@ -1,6 +1,6 @@
 //+------------------------------------------------------------------+
 //|                                  Auto_Martingale_Grid_BB_Mod.mq5 |
-//|   Versi 4.34 (Sideways + BB Zone + News + Weekend + TP broker)   |
+//|   Versi 4.35 (Sideways + BB Zone + News + Weekend + TP broker)   |
 //+------------------------------------------------------------------+
 //| ALUR PROGRAM (dijalankan setiap tick):                           |
 //|                                                                  |
@@ -165,7 +165,7 @@
 //+------------------------------------------------------------------+
 #property copyright "Strategi Trading"
 #property link      "https://www.mql5.com"
-#property version   "4.34"
+#property version   "4.35"
 
 #include <Trade\Trade.mqh>
 
@@ -236,6 +236,7 @@ input string   InpBlackout3          = "";       // Blackout WIB (kosong = off)
 input group "=== TAMPILAN DASHBOARD ==="
 input int      InpDashFontSize       = 9;            // Ukuran huruf dashboard
 input color    InpDashAlertColor     = clrOrangeRed; // Warna baris berstatus [X]
+input color    InpDashBgColor        = clrNONE;      // Warna latar tabel (None = ikut latar chart)
 
 CTrade trade;
 
@@ -278,6 +279,9 @@ datetime retry_buy_after = 0, retry_sell_after = 0;
 // Dashboard: nama awal label di chart dan huruf sama-lebar yang dipakai
 #define DASH_PREFIX "AVGM_DASH_"
 #define DASH_FONT   "Consolas"
+// Setelan "Chart on foreground" milik chart sebelum EA dipasang (-1 = belum disimpan).
+// EA mematikannya agar tabel tergambar DI ATAS candle, dan mengembalikannya saat dilepas.
+long chart_fg_saved = -1;
 datetime tp_sync_buy_after = 0, tp_sync_sell_after = 0;
 
 // --- FUNGSI INISIALISASI UTAMA ---
@@ -286,6 +290,10 @@ int OnInit()
    trade.SetExpertMagicNumber(InpMagicNumber);
    trade.SetDeviationInPoints(50);
    Comment("");   // hapus tulisan Comment() versi lama; dashboard kini berupa label
+
+   // Tabel harus tergambar di atas candle: matikan "Chart on foreground"
+   chart_fg_saved = ChartGetInteger(0, CHART_FOREGROUND);
+   ChartSetInteger(0, CHART_FOREGROUND, false);
    
    // Validasi input angka: nilai di luar batas membuat EA menolak jalan
    if(InpInitialLot <= 0)                                  return InputError("InpInitialLot harus > 0");
@@ -327,6 +335,7 @@ void OnDeinit(const int reason)
   {
    ObjectsDeleteAll(0, DASH_PREFIX);
    Comment("");
+   if(chart_fg_saved >= 0) ChartSetInteger(0, CHART_FOREGROUND, chart_fg_saved);
    ChartRedraw(0);
   }
 
@@ -439,7 +448,7 @@ void OnTick()
    int    wib_min   = CurrentMinuteWIB();
    string dash_sep  = "--------------------------------------------------------------\n";
 
-   string dashboard = "EA AVG MARTINGALE v4.34 | server " + TimeToString(TimeCurrent(), TIME_DATE|TIME_MINUTES) +
+   string dashboard = "EA AVG MARTINGALE v4.35 | server " + TimeToString(TimeCurrent(), TIME_DATE|TIME_MINUTES) +
                       " | WIB " + StringFormat("%02d:%02d", wib_min / 60, wib_min % 60) + "\n";
 
    // Kesimpulan entry awal + penyebab jika ditahan
@@ -1041,6 +1050,7 @@ void CloseAll(long pos_type)
   }
 
 // --- GAMBAR DASHBOARD SEBAGAI LABEL BERHURUF SAMA LEBAR (Consolas) ---
+// Di belakang teks ada kotak latar polos agar tabel tidak bercampur dengan candle.
 // Satu label per baris teks. Baris yang memuat "[X]" diberi warna peringatan;
 // baris lanjutan (hasil lipatan) mengikuti warna baris di atasnya.
 // Tidak digambar di Strategy Tester tanpa visualisasi; di tester visual
@@ -1062,8 +1072,43 @@ void DrawDashboard(string text)
 
    color  normal = (color)ChartGetInteger(0, CHART_COLOR_FOREGROUND);
    color  prev   = normal;
-   int    line_h = (int)MathRound(InpDashFontSize * 1.7);
    string indent = Pad("", 20);
+
+   // Ukuran satu huruf (piksel) diukur langsung, supaya jarak baris dan lebar
+   // latar tetap pas di layar dengan skala tampilan (DPI) berapa pun.
+   uint ch_w = 0, ch_h = 0;
+   if(!TextSetFont(DASH_FONT, -InpDashFontSize * 10) || !TextGetSize("M", ch_w, ch_h) || ch_w == 0 || ch_h == 0)
+     {
+      ch_w = (uint)MathRound(InpDashFontSize * 0.8);
+      ch_h = (uint)MathRound(InpDashFontSize * 1.5);
+     }
+   int line_h = (int)ch_h + 2;
+
+   int max_len = 0;
+   for(int r = 0; r < n; r++) max_len = MathMax(max_len, StringLen(rows[r]));
+
+   // Latar polos di belakang tabel, supaya tulisan tidak bercampur dengan candle.
+   // Harus dibuat SEBELUM label teks: objek yang dibuat lebih dulu digambar lebih
+   // bawah. Jika latar hilang sementara label masih ada, semuanya dihapus dan
+   // dibuat ulang dengan urutan yang benar.
+   string bg = DASH_PREFIX + "BG";
+   if(ObjectFind(0, bg) < 0)
+     {
+      ObjectsDeleteAll(0, DASH_PREFIX);
+      ObjectCreate(0, bg, OBJ_RECTANGLE_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, bg, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+      ObjectSetInteger(0, bg, OBJPROP_XDISTANCE, 4);
+      ObjectSetInteger(0, bg, OBJPROP_YDISTANCE, 20);
+      ObjectSetInteger(0, bg, OBJPROP_BORDER_TYPE, BORDER_FLAT);
+      ObjectSetInteger(0, bg, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, bg, OBJPROP_HIDDEN, true);
+      ObjectSetInteger(0, bg, OBJPROP_BACK, false);
+     }
+   color bg_color = (InpDashBgColor == clrNONE) ? (color)ChartGetInteger(0, CHART_COLOR_BACKGROUND) : InpDashBgColor;
+   ObjectSetInteger(0, bg, OBJPROP_BGCOLOR, bg_color);
+   ObjectSetInteger(0, bg, OBJPROP_COLOR, (color)ChartGetInteger(0, CHART_COLOR_GRID));
+   ObjectSetInteger(0, bg, OBJPROP_XSIZE, max_len * (int)ch_w + 14);
+   ObjectSetInteger(0, bg, OBJPROP_YSIZE, n * line_h + 12);
 
    for(int i = 0; i < n; i++)
      {
@@ -1085,7 +1130,7 @@ void DrawDashboard(string text)
       else if(i > 0 && StringSubstr(rows[i], 0, 20) == indent) c = prev;
       prev = c;
 
-      ObjectSetInteger(0, name, OBJPROP_YDISTANCE, 25 + i * line_h);
+      ObjectSetInteger(0, name, OBJPROP_YDISTANCE, 26 + i * line_h);
       ObjectSetInteger(0, name, OBJPROP_FONTSIZE, InpDashFontSize);
       ObjectSetInteger(0, name, OBJPROP_COLOR, c);
       ObjectSetString(0, name, OBJPROP_TEXT, rows[i] == "" ? " " : rows[i]);
