@@ -1,6 +1,6 @@
 //+------------------------------------------------------------------+
 //|                                  Auto_Martingale_Grid_BB_Mod.mq5 |
-//|   Versi 4.35 (Sideways + BB Zone + News + Weekend + TP broker)   |
+//|   Versi 4.36 (Sideways + BB Zone + News + Weekend + TP broker)   |
 //+------------------------------------------------------------------+
 //| ALUR PROGRAM (dijalankan setiap tick):                           |
 //|                                                                  |
@@ -165,7 +165,7 @@
 //+------------------------------------------------------------------+
 #property copyright "Strategi Trading"
 #property link      "https://www.mql5.com"
-#property version   "4.35"
+#property version   "4.36"
 
 #include <Trade\Trade.mqh>
 
@@ -186,11 +186,11 @@ input ENUM_TIMEFRAMES InpFilterTimeFrame = PERIOD_M15; // Timeframe BB & ER
 input int      InpBBPeriod           = 10;         // Periode BB
 input double   InpBBDeviation        = 2.0;        // Deviasi BB
 input double   InpMaxBBWidthPct      = 1.0;        // Maks lebar BB (% harga)
-input int      InpERPeriod           = 20;         // Periode ER
+input int      InpERPeriod           = 10;         // Periode ER
 input double   InpMaxER              = 0.4;        // Maks ER (0=sideways, 1=tren)
 input ENUM_TIMEFRAMES InpADXTimeFrame = PERIOD_M15; // Timeframe ADX/DI
 input int      InpADXPeriod          = 20;         // Periode ADX/DI
-input double   InpMaxDISpread        = 14.0;       // Maks |+DI - -DI|
+input double   InpMaxDISpread        = 8.0;        // Maks |+DI - -DI|
 input double   InpADXRiseFloor       = 15.0;       // Tolak jika ADX naik 3 candle & di atas nilai ini
 
 input group "=== GUARD INTRA-CANDLE (dicek tiap tick) ==="
@@ -448,7 +448,7 @@ void OnTick()
    int    wib_min   = CurrentMinuteWIB();
    string dash_sep  = "--------------------------------------------------------------\n";
 
-   string dashboard = "EA AVG MARTINGALE v4.35 | server " + TimeToString(TimeCurrent(), TIME_DATE|TIME_MINUTES) +
+   string dashboard = "EA AVG MARTINGALE v4.36 | server " + TimeToString(TimeCurrent(), TIME_DATE|TIME_MINUTES) +
                       " | WIB " + StringFormat("%02d:%02d", wib_min / 60, wib_min % 60) + "\n";
 
    // Kesimpulan entry awal + penyebab jika ditahan
